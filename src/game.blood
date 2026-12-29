@@ -34,6 +34,9 @@ pub const PIECE_L: u8 = 7u8
 /// All seven pieces are still in the bag (bits 0..6).
 pub const BAG_FULL: u64 = 127u64
 
+/// How long a completed row or column flashes before its blocks vanish, in milliseconds.
+pub const CLEAR_MS: u64 = 250u64
+
 /// The whole game state. `board` holds `ROWS * COLS` cells in row-major order.
 pub struct Game {
     board: Vec<u8>
@@ -50,6 +53,11 @@ pub struct Game {
     best: u64 = 0u64
     phase: u8 = 0u8
     gen: u64 = 0u64
+    /// Rows and columns completed by the last lock, held while they flash (bit per row/column).
+    clear_rows: u64 = 0u64
+    clear_cols: u64 = 0u64
+    /// Milliseconds elapsed in the current clear flash, driven by the host clock.
+    clear_ms: u64 = 0u64
 }
 
 /// A fresh game on the title screen with an empty well.
@@ -170,6 +178,9 @@ pub fn start(mut g: Game) {
     g.next = 0u8
     g.phase = PHASE_PLAY
     g.gen += 1u64
+    g.clear_rows = 0u64
+    g.clear_cols = 0u64
+    g.clear_ms = 0u64
     g.next = draw_piece(mut g)
     spawn(mut g)
 }
@@ -187,7 +198,7 @@ pub fn level_for(lines: u64) -> u64 {
 
 /// Move the falling piece sideways by `dx` cells. False when a wall or block is in the way.
 pub fn try_move(mut g: Game, dx: i64) -> bool {
-    if g.phase != PHASE_PLAY { return false }
+    if g.phase != PHASE_PLAY || clearing(g) { return false }
     if collides(g, g.cur, g.cur_r, g.cur_x + dx, g.cur_y) { return false }
     g.cur_x += dx
     true
@@ -195,7 +206,7 @@ pub fn try_move(mut g: Game, dx: i64) -> bool {
 
 /// Rotate the falling piece clockwise, kicking it off walls and blocks when needed.
 pub fn try_rotate(mut g: Game) -> bool {
-    if g.phase != PHASE_PLAY { return false }
+    if g.phase != PHASE_PLAY || clearing(g) { return false }
     let nr = (g.cur_r + 1u8) % 4u8
     let kicks: [(i64, i64); 5] = [(0, 0), (-1, 0), (1, 0), (-2, 0), (2, 0)]
     for i in 0..5u64 {
@@ -219,7 +230,7 @@ pub fn ghost_y(g: Game) -> i64 {
 
 /// Soft drop: step down one row and score 1, or lock when the piece rests on the stack or floor.
 pub fn soft_drop(mut g: Game) -> bool {
-    if g.phase != PHASE_PLAY { return false }
+    if g.phase != PHASE_PLAY || clearing(g) { return false }
     if !collides(g, g.cur, g.cur_r, g.cur_x, g.cur_y + 1) {
         g.cur_y += 1
         g.score += 1u64
@@ -233,14 +244,74 @@ pub fn soft_drop(mut g: Game) -> bool {
 
 /// Hard drop: fall straight to the landing row (2 points a row) and lock at once.
 pub fn hard_drop(mut g: Game) {
-    if g.phase != PHASE_PLAY { return }
+    if g.phase != PHASE_PLAY || clearing(g) { return }
     let d = ghost_y(g) - g.cur_y
     g.cur_y += d
     g.score += d.to_u64() * 2u64
     lock(mut g)
 }
 
-/// Merge the falling piece into the well, clear full rows, score them and spawn the next piece.
+/// Number of set bits in `x` (a row or column mask).
+fn bit_count(x: u64) -> u64 {
+    let n = 0u64
+    for i in 0..64u64 {
+        if (x & (1u64 << i)) != 0u64 { n += 1u64 }
+    }
+    n
+}
+
+/// Rows and columns that are completely filled right now, as two bit masks (row bit y, column bit x).
+fn full_lines(g: Game) -> (u64, u64) {
+    let rows = 0u64
+    for r in 0..ROWS {
+        let full = true
+        for c in 0..COLS {
+            if g.board[r * COLS + c] == 0u8 { full = false }
+        }
+        if full { rows = rows | (1u64 << r) }
+    }
+    let cols = 0u64
+    for c in 0..COLS {
+        let full = true
+        for r in 0..ROWS {
+            if g.board[r * COLS + c] == 0u8 { full = false }
+        }
+        if full { cols = cols | (1u64 << c) }
+    }
+    (rows, cols)
+}
+
+/// True while a completed row or column is flashing before its blocks are removed.
+pub fn clearing(g: Game) -> bool {
+    (g.clear_rows | g.clear_cols) != 0u64
+}
+
+/// True when `(x, y)` lies on a full row or a full column that is about to vanish.
+pub fn clear_cell(g: Game, x: i64, y: i64) -> bool {
+    if x < 0 || x >= 10 || y < 0 || y >= 20 { return false }
+    if (g.clear_rows & (1u64 << y.to_u64())) != 0u64 { return true }
+    (g.clear_cols & (1u64 << x.to_u64())) != 0u64
+}
+
+/// Base score for clearing `lines` lines at once. Two lines score more than two single clears
+/// (300 against 200), so setting up a double (a row plus a column, or two rows) pays off.
+pub fn clear_base(lines: u64) -> u64 {
+    match lines {
+        0u64 => 0u64
+        1u64 => 100u64
+        2u64 => 300u64
+        3u64 => 500u64
+        4u64 => 800u64
+        5u64 => 1200u64
+        6u64 => 1600u64
+        7u64 => 2000u64
+        _ => 2500u64
+    }
+}
+
+/// Merge the falling piece into the well. If the lock completes any row or column, mark every
+/// completed row and column and hold the clear so the host can show the flash; otherwise spawn
+/// the next piece at once.
 fn lock(mut g: Game) {
     for i in 0..4u64 {
         let (cx, cy) = shape_cell(g.cur, g.cur_r, i)
@@ -250,38 +321,57 @@ fn lock(mut g: Game) {
             g.board[(y * 10 + x).to_u64()] = g.cur
         }
     }
-    let cleared = 0u64
-    let r: i64 = 19
-    while r >= 0 {
-        let full = true
-        for c in 0..10u64 {
-            if g.board[(r * 10 + c.to_i64()).to_u64()] == 0u8 { full = false }
-        }
-        if full {
-            let k = r
-            while k > 0 {
-                for c in 0..10u64 {
-                    g.board[(k * 10 + c.to_i64()).to_u64()] = g.board[((k - 1) * 10 + c.to_i64()).to_u64()]
-                }
-                k -= 1
+    let (rows, cols) = full_lines(g)
+    if (rows | cols) != 0u64 {
+        g.clear_rows = rows
+        g.clear_cols = cols
+        g.clear_ms = 0u64
+        // A new generation retires any gravity tick that was already waiting, so the next piece
+        // does not fall while the clear is shown.
+        g.gen += 1u64
+        return
+    }
+    if g.score > g.best { g.best = g.score }
+    spawn(mut g)
+}
+
+/// Finish the pending clear: remove every completed row and column (a crossing block is removed
+/// once), let the rows above each cleared row fall, score the clear as one combo, update the
+/// lines and level, and spawn the next piece.
+pub fn finish_clear(mut g: Game) {
+    if !clearing(g) { return }
+    let rows = g.clear_rows
+    let cols = g.clear_cols
+    for r in 0..ROWS {
+        for c in 0..COLS {
+            if (cols & (1u64 << c)) != 0u64 || (rows & (1u64 << r)) != 0u64 {
+                g.board[r * COLS + c] = 0u8
             }
-            for c in 0..10u64 { g.board[c] = 0u8 }
-            cleared += 1u64
-        } else {
-            r -= 1
         }
     }
-    if cleared > 0u64 {
-        let base = match cleared {
-            1u64 => 100u64
-            2u64 => 300u64
-            3u64 => 500u64
-            _ => 800u64
+    // Compact the rows that were not cleared toward the bottom of the well.
+    let dst: i64 = 19
+    let src: i64 = 19
+    while src >= 0 {
+        if (rows & (1u64 << src.to_u64())) == 0u64 {
+            if dst != src {
+                for c in 0..COLS { g.board[(dst * 10 + c.to_i64()).to_u64()] = g.board[(src * 10 + c.to_i64()).to_u64()] }
+            }
+            dst -= 1
         }
-        g.score += base * g.level
-        g.lines += cleared
-        g.level = level_for(g.lines)
+        src -= 1
     }
+    while dst >= 0 {
+        for c in 0..COLS { g.board[(dst * 10 + c.to_i64()).to_u64()] = 0u8 }
+        dst -= 1
+    }
+    let count = bit_count(rows) + bit_count(cols)
+    g.score += clear_base(count) * g.level
+    g.lines += count
+    g.level = level_for(g.lines)
+    g.clear_rows = 0u64
+    g.clear_cols = 0u64
+    g.clear_ms = 0u64
     if g.score > g.best { g.best = g.score }
     spawn(mut g)
 }
@@ -291,7 +381,7 @@ pub fn view_cell(g: Game, x: i64, y: i64) -> u8 {
     if x < 0 || x >= 10 || y < 0 || y >= 20 { return 0u8 }
     let b = g.board[(y * 10 + x).to_u64()]
     if b != 0u8 { return b }
-    if g.phase == PHASE_TITLE || g.phase == PHASE_OVER { return 0u8 }
+    if g.phase == PHASE_TITLE || g.phase == PHASE_OVER || clearing(g) { return 0u8 }
     for i in 0..4u64 {
         let (cx, cy) = shape_cell(g.cur, g.cur_r, i)
         if g.cur_x + cx == x && g.cur_y + cy == y { return g.cur }
@@ -330,3 +420,4 @@ pub fn preview_cell(g: Game, x: i64, y: i64) -> u8 {
     }
     0u8
 }
+

@@ -21,6 +21,8 @@ pub enum Msg {
     Start
     /// Gravity tick tagged with the game generation that scheduled it.
     Tick { gen: u64 }
+    /// One step of the clear flash; `t` is the elapsed flash time in milliseconds.
+    ClearTick { gen: u64, t: u64 }
 }
 
 // ---------------------------------------------------------------- palette
@@ -116,7 +118,7 @@ fn header(mut v: ui.View<Msg>, g: Game) {
 
 // ---------------------------------------------------------------- well
 
-fn board(mut v: ui.View<Msg>, g: Game, solid: [ui.StyleId; 8], ghost: [ui.StyleId; 8], empty: ui.StyleId) {
+fn board(mut v: ui.View<Msg>, g: Game, solid: [ui.StyleId; 8], ghost: [ui.StyleId; 8], empty: ui.StyleId, flash: ui.StyleId) {
     let frame = v.style(ui.Style {
         bg: .Some(ui.Color.srgb(11u8, 11u8, 17u8, 1.0))
         radius: 14.0
@@ -132,7 +134,8 @@ fn board(mut v: ui.View<Msg>, g: Game, solid: [ui.StyleId; 8], ghost: [ui.StyleI
             v.row("row${r}", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
                 for c in 0..COLS {
                     let code = view_cell(g, c.to_i64(), r.to_i64())
-                    v.rect("cell${r}.${c}", ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, style: cell_style(code, solid, ghost, empty) })
+                    let st = if clear_cell(g, c.to_i64(), r.to_i64()) { flash } else { cell_style(code, solid, ghost, empty) }
+                    v.rect("cell${r}.${c}", ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, style: st })
                 }
             }
         }
@@ -285,6 +288,22 @@ fn overlay(mut v: ui.View<Msg>, g: Game, s: f32) {
 /// Draw one frame of Bloodblocks: header, well, sidebar, control legend and, when not playing, the overlay.
 pub fn draw(g: Game, mut v: ui.View<Msg>) {
     let (solid, ghost, empty) = cell_styles(mut v)
+    // Flash style for the blocks of a completed row or column: bright white-pink with a glow. The
+    // blocks pop out a little, then shrink and fade over CLEAR_MS before the game removes them.
+    let ct = g.clear_ms.to_f32() / CLEAR_MS.to_f32()
+    let t = if ct < 0.0 { 0.0 } else if ct > 1.0 { 1.0 } else { ct }
+    let pop = if t < 0.3 { 1.0 + 0.35 * (t / 0.3) } else { 1.35 - 1.20 * ((t - 0.3) / 0.7) }
+    let fade = if t < 0.5 { 1.0 } else { 1.0 - 0.92 * ((t - 0.5) / 0.5) }
+    let flash = v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(255u8, 232u8, 240u8, 1.0))
+        radius: 5.0
+        border_w: 2.0
+        border: .Some(ui.Color.srgb(255u8, 250u8, 252u8, 1.0))
+        shadow_blur: 26.0
+        shadow_alpha: 0.95
+        scale: pop
+        opacity: fade
+    })
     // Near-black page that fills the whole window, so a window wider than the game still reads
     // as one finished screen. The root has no padding, so the pause and game-over curtain
     // dims the whole window.
@@ -316,7 +335,7 @@ pub fn draw(g: Game, mut v: ui.View<Msg>) {
             v.col("main", ui.Box { w: .Fixed { pt: 448.0 }, h: .Hug, gap: 10.0 }) { mut v =>
                 header(mut v, g)
                 v.row("body", ui.Box { w: .Fill, h: .Hug, gap: 14.0 }) { mut v =>
-                    board(mut v, g, solid, ghost, empty)
+                    board(mut v, g, solid, ghost, empty, flash)
                     sidebar(mut v, g, solid, ghost, empty)
                 }
                 legend(mut v)
@@ -330,31 +349,58 @@ pub fn draw(g: Game, mut v: ui.View<Msg>) {
 
 // ---------------------------------------------------------------- update
 
-/// Apply one message to the game and schedule the next gravity tick.
+/// Apply one message to the game and schedule the next gravity or clear-flash tick. A lock that
+/// completes a row or column starts the clear flash: gravity and game keys wait for it, then
+/// `finish_clear` removes the lines, scores them and spawns the next piece.
 pub fn on(mut g: Game, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     match msg {
         .Left => { let _ = try_move(mut g, -1) }
         .Right => { let _ = try_move(mut g, 1) }
         .Rotate => { let _ = try_rotate(mut g) }
-        .Soft => { if g.phase == PHASE_PLAY { let _ = soft_drop(mut g) } }
+        .Soft => {
+            if g.phase == PHASE_PLAY && !clearing(g) {
+                let moved = soft_drop(mut g)
+                if g.phase == PHASE_PLAY {
+                    if clearing(g) {
+                        let gen = g.gen
+                        cmds.after(std.time.millis(0), .ClearTick { gen: gen, t: 0u64 })
+                    } else if !moved {
+                        // The piece locked: retire any waiting gravity tick and start one new
+                        // chain, so ticks never pile up and speed up the fall.
+                        g.gen += 1u64
+                        let gen = g.gen
+                        cmds.after(std.time.millis(interval_ms(g.level).to_i64()), .Tick { gen: gen })
+                    }
+                }
+            }
+        }
         .Hard => {
-            if g.phase == PHASE_PLAY {
+            if g.phase == PHASE_PLAY && !clearing(g) {
                 hard_drop(mut g)
                 if g.phase == PHASE_PLAY {
-                    let gen = g.gen
-                    cmds.after(std.time.millis(interval_ms(g.level).to_i64()), .Tick { gen: gen })
+                    if clearing(g) {
+                        let gen = g.gen
+                        cmds.after(std.time.millis(0), .ClearTick { gen: gen, t: 0u64 })
+                    } else {
+                        // Retire any waiting gravity tick; the new piece gets one fresh tick.
+                        g.gen += 1u64
+                        let gen = g.gen
+                        cmds.after(std.time.millis(interval_ms(g.level).to_i64()), .Tick { gen: gen })
+                    }
                 }
             }
         }
         .Pause => {
-            if g.phase == PHASE_PLAY {
-                g.phase = PHASE_PAUSE
-                g.gen += 1u64
-            } else if g.phase == PHASE_PAUSE {
-                g.phase = PHASE_PLAY
-                g.gen += 1u64
-                let gen = g.gen
-                cmds.after(std.time.millis(interval_ms(g.level).to_i64()), .Tick { gen: gen })
+            if !clearing(g) {
+                if g.phase == PHASE_PLAY {
+                    g.phase = PHASE_PAUSE
+                    g.gen += 1u64
+                } else if g.phase == PHASE_PAUSE {
+                    g.phase = PHASE_PLAY
+                    g.gen += 1u64
+                    let gen = g.gen
+                    cmds.after(std.time.millis(interval_ms(g.level).to_i64()), .Tick { gen: gen })
+                }
             }
         }
         .Start => {
@@ -365,11 +411,38 @@ pub fn on(mut g: Game, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
             }
         }
         .Tick { gen: tick_gen } => {
-            if g.phase == PHASE_PLAY && tick_gen == g.gen {
-                let _ = soft_drop(mut g)
+            if g.phase == PHASE_PLAY && tick_gen == g.gen && !clearing(g) {
+                let moved = soft_drop(mut g)
                 if g.phase == PHASE_PLAY {
+                    if clearing(g) {
+                        let gen = g.gen
+                        cmds.after(std.time.millis(0), .ClearTick { gen: gen, t: 0u64 })
+                    } else if !moved {
+                        // Locked at the tick: one fresh chain for the new piece.
+                        g.gen += 1u64
+                        let gen = g.gen
+                        cmds.after(std.time.millis(interval_ms(g.level).to_i64()), .Tick { gen: gen })
+                    } else {
+                        let gen = g.gen
+                        cmds.after(std.time.millis(interval_ms(g.level).to_i64()), .Tick { gen: gen })
+                    }
+                }
+            }
+        }
+        .ClearTick { gen: tick_gen, t: step } => {
+            if g.phase == PHASE_PLAY && tick_gen == g.gen && clearing(g) {
+                if step >= CLEAR_MS {
+                    g.clear_ms = CLEAR_MS
+                    finish_clear(mut g)
+                    if g.phase == PHASE_PLAY {
+                        let gen = g.gen
+                        cmds.after(std.time.millis(interval_ms(g.level).to_i64()), .Tick { gen: gen })
+                    }
+                } else {
+                    g.clear_ms = step
                     let gen = g.gen
-                    cmds.after(std.time.millis(interval_ms(g.level).to_i64()), .Tick { gen: gen })
+                    let nxt = if step + 25u64 > CLEAR_MS { CLEAR_MS } else { step + 25u64 }
+                    cmds.after(std.time.millis(25), .ClearTick { gen: gen, t: nxt })
                 }
             }
         }

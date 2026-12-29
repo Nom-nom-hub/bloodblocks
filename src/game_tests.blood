@@ -118,6 +118,9 @@ test "a full bottom row clears and scores" {
     g.cur_x = 4
     g.cur_y = 0
     hard_drop(mut g)
+    assert clearing(g)
+    assert g.lines == 0u64
+    finish_clear(mut g)
     assert g.lines == 1u64
     assert g.score == 136u64
     assert g.level == 1u64
@@ -139,6 +142,8 @@ test "four rows score 800 and ten lines raise the level" {
     g.cur_x = 2
     g.cur_y = 0
     hard_drop(mut g)
+    assert clearing(g)
+    finish_clear(mut g)
     assert g.lines == 4u64
     assert g.score == 800u64 + 32u64
     assert g.level == 1u64
@@ -165,6 +170,8 @@ test "a clear at level two scores double" {
     g.cur_x = 4
     g.cur_y = 0
     hard_drop(mut g)
+    assert clearing(g)
+    finish_clear(mut g)
     assert g.lines == 11u64
     assert g.level == 2u64
     assert g.score == 200u64 + 36u64
@@ -221,4 +228,111 @@ test "ghost and next preview report the right cells" {
 
     g.phase = PHASE_TITLE
     assert view_cell(g, 4, 0) == 0u8
+}
+
+test "a full column clears when a lock fills it" {
+    let g = play_game()
+    for r in 4..20u64 {
+        g.board[r * 10u64 + 4u64] = PIECE_J
+        g.board[r * 10u64 + 3u64] = PIECE_J
+    }
+    g.cur = PIECE_I
+    g.next = PIECE_T
+    g.cur_r = 1u8
+    g.cur_x = 2
+    g.cur_y = 0
+    hard_drop(mut g)
+    assert clearing(g)
+    assert g.lines == 0u64
+    assert g.score == 0u64
+    assert g.clear_cols == 16u64
+    assert g.clear_rows == 0u64
+    assert g.board[4u64] == PIECE_I
+    assert clear_cell(g, 4, 17)
+    assert clear_cell(g, 4, 0)
+    assert !clear_cell(g, 3, 17)
+    finish_clear(mut g)
+    assert !clearing(g)
+    assert g.lines == 1u64
+    assert g.score == 100u64
+    assert g.board[4u64] == 0u8
+    assert g.board[19u64 * 10u64 + 4u64] == 0u8
+    assert g.board[15u64 * 10u64 + 3u64] == PIECE_J
+    assert g.board[19u64 * 10u64 + 3u64] == PIECE_J
+    assert g.cur == PIECE_T
+}
+
+test "a row and a column completed together clear once at the crossing and score a double" {
+    let g = play_game()
+    for r in 4..20u64 { g.board[r * 10u64 + 4u64] = PIECE_J }
+    for c in 0..10u64 {
+        if c != 4u64 { g.board[3u64 * 10u64 + c] = PIECE_Z }
+    }
+    g.board[2u64 * 10u64 + 0u64] = PIECE_L
+    g.cur = PIECE_I
+    g.next = PIECE_S
+    g.cur_r = 1u8
+    g.cur_x = 2
+    g.cur_y = 0
+    hard_drop(mut g)
+    assert clearing(g)
+    assert g.lines == 0u64
+    assert g.score == 0u64
+    assert g.board[3u64 * 10u64 + 4u64] == PIECE_I
+    assert clear_cell(g, 4, 3)
+    assert clear_cell(g, 0, 3)
+    assert clear_cell(g, 4, 10)
+    assert !clear_cell(g, 3, 2)
+    finish_clear(mut g)
+    assert !clearing(g)
+    assert g.lines == 2u64
+    assert g.score == 300u64
+    assert g.level == 1u64
+    assert g.board[3u64 * 10u64 + 0u64] == PIECE_L
+    assert g.board[2u64 * 10u64 + 0u64] == 0u8
+    assert g.board[19u64 * 10u64 + 4u64] == 0u8
+    assert g.board[3u64 * 10u64 + 4u64] == 0u8
+    assert g.cur == PIECE_S
+}
+
+test "a double clear beats two single clears and input waits for the flash" {
+    assert clear_base(1u64) == 100u64
+    assert clear_base(2u64) == 300u64
+    assert clear_base(2u64) > 2u64 * clear_base(1u64)
+    assert clear_base(3u64) == 500u64
+    assert clear_base(4u64) == 800u64
+    assert clear_base(2u64) > clear_base(1u64)
+
+    let g = play_game()
+    for r in 18..20u64 {
+        for c in 0..10u64 {
+            if c != 4u64 && c != 5u64 { g.board[r * 10u64 + c] = PIECE_Z }
+        }
+    }
+    g.cur = PIECE_O
+    g.next = PIECE_I
+    g.cur_r = 0u8
+    g.cur_x = 4
+    g.cur_y = 0
+    hard_drop(mut g)
+    assert clearing(g)
+    assert g.lines == 0u64
+    assert g.score == 36u64
+    assert view_cell(g, 4, 19) == PIECE_O
+    let x = g.cur_x
+    assert !try_move(mut g, -1)
+    assert g.cur_x == x
+    assert !try_rotate(mut g)
+    assert !soft_drop(mut g)
+    hard_drop(mut g)
+    assert g.score == 36u64
+    finish_clear(mut g)
+    assert !clearing(g)
+    assert g.lines == 2u64
+    assert g.score == 36u64 + 300u64
+    assert g.cur == PIECE_I
+    let moved = try_move(mut g, 1) || try_move(mut g, -1)
+    assert moved
+    finish_clear(mut g)
+    assert g.lines == 2u64
 }
