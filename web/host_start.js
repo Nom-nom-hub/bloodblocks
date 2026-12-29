@@ -220,11 +220,10 @@ export async function start(opts = {}) {
     return captureScroll || (before !== null && frameDigest(after) !== before)
   }
 
-  // Bloodblocks patch: the game is laid out for a 480x760 frame. The surface fills the window and
-  // the layout is scaled to it in whole-pixel steps when it is large enough (1x, 2x, 3x, ...), so
-  // blocks stay crisp; a smaller window shrinks the layout by the exact fit ratio so nothing is
-  // clipped. The Wasm layout sees the surface in layout units (CSS pixels / step).
-  const FRAME_W = 480, FRAME_H = 760
+  // Bloodblocks patch: the surface always fills the window and the Wasm layout sees it in CSS
+  // pixels at the device pixel ratio. Inside the layout, app.blood scales the whole 480x760
+  // design frame to the largest uniform factor that fits and centres it, so the game grows with
+  // the window and shapes are redrawn at the final size rather than stretched.
   function resize() {
     if (tornDown || ui.dead) return
     const cssW = posFinite(surface.clientWidth)
@@ -232,11 +231,9 @@ export async function start(opts = {}) {
     const rawDpr = typeof devicePixelRatio === 'number' ? posFinite(devicePixelRatio) : 0
     const dpr = Math.min(rawDpr || 1, 3)
     if (!cssW || !cssH) return
-    const ratio = Math.min(cssW / FRAME_W, cssH / FRAME_H)
-    const step = ratio >= 1 ? Math.floor(ratio + 1e-4) : ratio
-    const nextW = cssW / step
-    const nextH = cssH / step
-    const nextS = step * dpr
+    const nextW = cssW
+    const nextH = cssH
+    const nextS = dpr
     if (nextW === width && nextH === height && nextS === scale) return
     width = nextW
     height = nextH

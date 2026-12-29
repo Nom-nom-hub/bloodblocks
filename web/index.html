@@ -9,8 +9,9 @@
   * { box-sizing: border-box }
   :root { color-scheme: dark }
   html, body { height: 100%; margin: 0; background: #050508; overflow: hidden }
-  /* The surface fills the window. host_start.js scales the 480x760 game layout to it in
-     whole-pixel steps, so blocks stay crisp and nothing is clipped at any window size. */
+  /* The surface fills the window. host_start.js reports the window size in CSS pixels and
+     app.blood scales the whole 480x760 game layout to the largest size that fits, centred, so the
+     game grows with the window and nothing is clipped at any window size. */
   #surface {
     position: fixed;
     inset: 0;
