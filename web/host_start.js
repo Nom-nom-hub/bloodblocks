@@ -220,13 +220,24 @@ export async function start(opts = {}) {
     return captureScroll || (before !== null && frameDigest(after) !== before)
   }
 
+  // Bloodblocks patch: the game is laid out for a 480x760 frame. The surface fills the window and
+  // the layout is scaled to it in whole-pixel steps when it is large enough (1x, 2x, 3x, ...), so
+  // blocks stay crisp; a smaller window shrinks the layout by the exact fit ratio so nothing is
+  // clipped. The Wasm layout sees the surface in layout units (CSS pixels / step).
+  const FRAME_W = 480, FRAME_H = 760
   function resize() {
     if (tornDown || ui.dead) return
-    const nextW = posFinite(surface.clientWidth)
-    const nextH = fixedHeight || posFinite(surface.clientHeight)
+    const cssW = posFinite(surface.clientWidth)
+    const cssH = fixedHeight || posFinite(surface.clientHeight)
     const rawDpr = typeof devicePixelRatio === 'number' ? posFinite(devicePixelRatio) : 0
-    const nextS = Math.min(rawDpr || 1, 3)
-    if (!nextW || !nextH || (nextW === width && nextH === height && nextS === scale)) return
+    const dpr = Math.min(rawDpr || 1, 3)
+    if (!cssW || !cssH) return
+    const ratio = Math.min(cssW / FRAME_W, cssH / FRAME_H)
+    const step = ratio >= 1 ? Math.floor(ratio + 1e-4) : ratio
+    const nextW = cssW / step
+    const nextH = cssH / step
+    const nextS = step * dpr
+    if (nextW === width && nextH === height && nextS === scale) return
     width = nextW
     height = nextH
     scale = nextS
@@ -471,4 +482,3 @@ export function fail(err) {
 if (typeof document !== 'undefined' && document.getElementById('surface')) {
   start().catch(fail)
 }
-

@@ -6,8 +6,9 @@ target/
 *.ilk
 *.exp
 
-# Local build output (release assets are attached to GitHub releases instead)
-dist/
+# Local build output. The one tracked file in dist/ is the prebuilt Windows executable.
+dist/*
+!dist/bloodblocks.exe
 
 # Editor and OS noise
 .DS_Store
