@@ -1,0 +1,19 @@
+# Blood build store and compiler cache
+.blood/
+.blood-cache/
+target/
+*.pdb
+*.ilk
+*.exp
+
+# Local build output (release assets are attached to GitHub releases instead)
+dist/
+
+# Editor and OS noise
+.DS_Store
+*.swp
+.idea/
+.vscode/
+
+# Browser build output (produced by web/build.sh)
+web/surface.wasm
