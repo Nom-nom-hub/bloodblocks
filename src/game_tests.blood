@@ -1,0 +1,224 @@
+/// Rule tests for Bloodblocks. Run with `blood test`.
+namespace bloodblocks
+
+fn play_game() -> Game {
+    let g = Game.new()
+    start(mut g)
+    g
+}
+
+test "a bag deals each of the seven pieces once" {
+    let g = Game.new()
+    let mask = 0u64
+    for _ in 0..7u64 {
+        let p = draw_piece(mut g)
+        mask = mask | (1u64 << (p - 1u8).to_u64())
+    }
+    assert mask == BAG_FULL
+    let second = 0u64
+    for _ in 0..7u64 {
+        let p = draw_piece(mut g)
+        second = second | (1u64 << (p - 1u8).to_u64())
+    }
+    assert second == BAG_FULL
+}
+
+test "shapes rotate clockwise inside their box" {
+    assert shape_cell(PIECE_T, 0u8, 0u64) == (1, 0)
+    assert shape_cell(PIECE_T, 1u8, 0u64) == (2, 1)
+    assert shape_cell(PIECE_T, 1u8, 1u64) == (1, 0)
+    assert shape_cell(PIECE_T, 2u8, 0u64) == (1, 2)
+    assert shape_cell(PIECE_T, 3u8, 0u64) == (0, 1)
+    assert shape_cell(PIECE_T, 4u8, 0u64) == (1, 0)
+    assert shape_cell(PIECE_I, 0u8, 0u64) == (0, 1)
+    assert shape_cell(PIECE_I, 1u8, 0u64) == (2, 0)
+    assert shape_cell(PIECE_I, 2u8, 0u64) == (3, 2)
+    assert shape_cell(PIECE_O, 1u8, 0u64) == (1, 0)
+}
+
+test "start resets the well and spawns two different pieces" {
+    let g = play_game()
+    assert g.phase == PHASE_PLAY
+    assert g.score == 0u64
+    assert g.lines == 0u64
+    assert g.level == 1u64
+    assert g.cur >= 1u8 && g.cur <= 7u8
+    assert g.next >= 1u8 && g.next <= 7u8
+    assert g.cur != g.next
+    assert !collides(g, g.cur, 0u8, g.cur_x, g.cur_y)
+    for i in 0..(ROWS * COLS) { assert g.board[i] == 0u8 }
+}
+
+test "move stops at the wall and rotate kicks off blocks" {
+    let g = play_game()
+    g.cur = PIECE_O
+    g.cur_r = 0u8
+    g.cur_x = 0
+    g.cur_y = 0
+    assert !try_move(mut g, -1)
+    assert g.cur_x == 0
+    assert try_move(mut g, 1)
+    assert g.cur_x == 1
+
+    let h = play_game()
+    h.cur = PIECE_I
+    h.cur_r = 0u8
+    h.cur_x = 0
+    h.cur_y = 0
+    h.board[3u64 * 10u64 + 2u64] = PIECE_Z
+    assert try_rotate(mut h)
+    assert h.cur_r == 1u8
+    assert h.cur_x == -1
+    assert !collides(h, h.cur, h.cur_r, h.cur_x, h.cur_y)
+}
+
+test "soft drop steps down, scores one and locks at the floor" {
+    let g = play_game()
+    g.cur = PIECE_T
+    g.next = PIECE_I
+    g.cur_r = 0u8
+    g.cur_x = 3
+    g.cur_y = 0
+    assert soft_drop(mut g)
+    assert g.cur_y == 1
+    assert g.score == 1u64
+    assert g.cur == PIECE_T
+    while g.cur == PIECE_T && g.phase == PHASE_PLAY {
+        let _ = soft_drop(mut g)
+    }
+    assert g.board[19u64 * 10u64 + 4u64] == PIECE_T
+    assert g.cur != PIECE_T
+    assert g.score == 18u64
+}
+
+test "hard drop lands on the floor and locks the piece" {
+    let g = play_game()
+    g.cur = PIECE_O
+    g.next = PIECE_T
+    g.cur_r = 0u8
+    g.cur_x = 4
+    g.cur_y = 0
+    hard_drop(mut g)
+    assert g.board[19u64 * 10u64 + 4u64] == PIECE_O
+    assert g.board[18u64 * 10u64 + 5u64] == PIECE_O
+    assert g.board[19u64 * 10u64 + 5u64] == PIECE_O
+    assert g.cur == PIECE_T
+    assert g.cur_y == 0
+    assert g.score == 36u64
+}
+
+test "a full bottom row clears and scores" {
+    let g = play_game()
+    for c in 0..10u64 {
+        if c != 4u64 && c != 5u64 { g.board[19u64 * 10u64 + c] = PIECE_Z }
+    }
+    g.cur = PIECE_O
+    g.next = PIECE_I
+    g.cur_r = 0u8
+    g.cur_x = 4
+    g.cur_y = 0
+    hard_drop(mut g)
+    assert g.lines == 1u64
+    assert g.score == 136u64
+    assert g.level == 1u64
+    assert g.board[19u64 * 10u64 + 4u64] == PIECE_O
+    assert g.board[19u64 * 10u64 + 0u64] == 0u8
+    assert g.board[18u64 * 10u64 + 4u64] == 0u8
+    assert g.cur == PIECE_I
+}
+
+test "four rows score 800 and ten lines raise the level" {
+    let g = play_game()
+    for y in 16..20u64 {
+        for c in 0..10u64 {
+            if c != 4u64 { g.board[y * 10u64 + c] = PIECE_J }
+        }
+    }
+    g.cur = PIECE_I
+    g.cur_r = 1u8
+    g.cur_x = 2
+    g.cur_y = 0
+    hard_drop(mut g)
+    assert g.lines == 4u64
+    assert g.score == 800u64 + 32u64
+    assert g.level == 1u64
+    for i in 0..(ROWS * COLS) { assert g.board[i] == 0u8 }
+    assert level_for(9u64) == 1u64
+    assert level_for(10u64) == 2u64
+    assert level_for(29u64) == 3u64
+    assert interval_ms(1u64) == 800u64
+    assert interval_ms(2u64) == 738u64
+    assert interval_ms(2u64) < interval_ms(1u64)
+    assert interval_ms(13u64) == 100u64
+    assert interval_ms(40u64) == 100u64
+}
+
+test "a clear at level two scores double" {
+    let g = play_game()
+    g.lines = 10u64
+    g.level = level_for(10u64)
+    for c in 0..10u64 {
+        if c != 4u64 && c != 5u64 { g.board[19u64 * 10u64 + c] = PIECE_Z }
+    }
+    g.cur = PIECE_O
+    g.cur_r = 0u8
+    g.cur_x = 4
+    g.cur_y = 0
+    hard_drop(mut g)
+    assert g.lines == 11u64
+    assert g.level == 2u64
+    assert g.score == 200u64 + 36u64
+}
+
+test "spawning into a filled top row ends the game until restart" {
+    let g = play_game()
+    for c in 0..10u64 {
+        if c != 3u64 { g.board[c] = PIECE_Z }
+    }
+    g.score = 420u64
+    g.cur = PIECE_O
+    g.next = PIECE_T
+    g.cur_r = 0u8
+    g.cur_x = 4
+    g.cur_y = 0
+    hard_drop(mut g)
+    assert g.phase == PHASE_OVER
+    assert g.best == g.score
+    assert !try_move(mut g, 1)
+    assert !try_rotate(mut g)
+    assert !soft_drop(mut g)
+    let before = g.score
+    hard_drop(mut g)
+    assert g.score == before
+    start(mut g)
+    assert g.phase == PHASE_PLAY
+    assert g.score == 0u64
+    assert g.level == 1u64
+    assert g.best == before
+    for i in 0..(ROWS * COLS) { assert g.board[i] == 0u8 }
+}
+
+test "ghost and next preview report the right cells" {
+    let g = play_game()
+    g.cur = PIECE_O
+    g.cur_r = 0u8
+    g.cur_x = 4
+    g.cur_y = 0
+    assert ghost_y(g) == 18
+    assert view_cell(g, 4, 19) == 20u8 + PIECE_O
+    assert view_cell(g, 5, 18) == 20u8 + PIECE_O
+    assert view_cell(g, 4, 0) == PIECE_O
+    assert view_cell(g, 0, 0) == 0u8
+
+    g.next = PIECE_O
+    assert preview_cell(g, 1, 1) == PIECE_O
+    assert preview_cell(g, 2, 2) == PIECE_O
+    assert preview_cell(g, 0, 0) == 0u8
+    g.next = PIECE_I
+    assert preview_cell(g, 0, 1) == PIECE_I
+    assert preview_cell(g, 3, 1) == PIECE_I
+    assert preview_cell(g, 0, 0) == 0u8
+
+    g.phase = PHASE_TITLE
+    assert view_cell(g, 4, 0) == 0u8
+}
