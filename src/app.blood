@@ -230,11 +230,16 @@ fn pill(mut v: ui.View<Msg>, key: str, text: str, filled: bool, msg: Msg) {
     }
 }
 
-fn overlay(mut v: ui.View<Msg>, g: Game) {
+fn overlay(mut v: ui.View<Msg>, g: Game, s: f32) {
+    // The dim covers the whole window; the overlay text and pill are laid out in the same
+    // 480x760 design units as the game and scaled by `s` with it.
     let curtain = v.style(ui.Style {
         overlay: true
         blocks_input: false
         bg: .Some(ui.Color.srgb(6u8, 6u8, 10u8, 0.87))
+    })
+    let curtain_body = v.style(ui.Style {
+        scale: s
         pad: ui.Insets { left: 26.0, top: 28.0, right: 26.0, bottom: 28.0, specified: true }
     })
     let kicker = v.style(ui.Style { color: .Some(c_crimson()), font: ui.Font.aligned(11.0, ui.FACE_BOLD, ui.TextAlign.Center) })
@@ -245,7 +250,8 @@ fn overlay(mut v: ui.View<Msg>, g: Game) {
     let hint = v.style(ui.Style { color: .Some(c_dim()), font: ui.Font.aligned(10.0, ui.FACE_MEDIUM, ui.TextAlign.Center) })
     let score_st = v.style(ui.Style { color: .Some(c_text()), font: ui.Font.aligned(18.0, ui.FACE_BOLD, ui.TextAlign.Center) })
     let best_st = v.style(ui.Style { color: .Some(c_ember()), font: ui.Font.aligned(11.5, ui.FACE_SEMIBOLD, ui.TextAlign.Center) })
-    v.col("curtain", ui.Box { w: .Fill, h: .Fill, gap: 12.0, align: .Center, justify: .Center, style: curtain }) { mut v =>
+    v.stack("curtain", ui.Box { w: .Fill, h: .Fill, style: curtain }) { mut v =>
+      v.col("curtain_body", ui.Box { w: .Fill, h: .Fill, gap: 12.0, align: .Center, justify: .Center, style: curtain_body }) { mut v =>
         if g.phase == PHASE_TITLE {
             v.text_box("t_kicker", "A FALLING-BLOCK PUZZLE", .Fill, .Hug, kicker)
             v.text_box("t_logo", "BLOODBLOCKS", .Fill, .Hug, logo)
@@ -270,6 +276,7 @@ fn overlay(mut v: ui.View<Msg>, g: Game) {
             v.spacer("o_gap", .Fill, .Fixed { pt: 12.0 })
             pill(mut v, "o_start", "PRESS ENTER TO PLAY AGAIN", true, .Start)
         }
+      }
     }
 }
 
@@ -281,10 +288,18 @@ pub fn draw(g: Game, mut v: ui.View<Msg>) {
     // Near-black page that fills the whole window, so a window wider than the game still reads
     // as one finished screen. The root has no padding, so the pause and game-over curtain
     // dims the whole window.
+    // Scale the whole 480x760 design frame (the original window shape) by the largest uniform
+    // factor that fits the window. The layout stays in design units; the presentation scale
+    // grows the play column, well, blocks, HUD, text and overlays together around the frame
+    // centre, and every shape and glyph is drawn at the final size so nothing is stretched.
+    let vw = v.width()
+    let vh = v.height()
+    let fit_x = if vw > 0.0 { vw / 480.0 } else { 1.0 }
+    let fit_y = if vh > 0.0 { vh / 760.0 } else { 1.0 }
+    let fit = if fit_x < fit_y { fit_x } else { fit_y }
+    let s = if fit < 0.05 { 0.05 } else { fit }
     let root = v.style(ui.Style { bg: .Some(c_page()) })
-    let frame_style = v.style(ui.Style {
-        pad: ui.Insets { left: 16.0, top: 12.0, right: 16.0, bottom: 12.0, specified: true }
-    })
+    let frame_style = v.style(ui.Style { scale: s })
     v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root }) { mut v =>
         v.key(ui.KeyIn.Left, ui.Mods {}, .Left)
         v.key(ui.KeyIn.Right, ui.Mods {}, .Right)
@@ -294,8 +309,9 @@ pub fn draw(g: Game, mut v: ui.View<Msg>) {
         v.key(ui.KeyIn.Enter, ui.Mods {}, .Start)
         v.key(ui.KeyIn.Char { ch: 112u32 }, ui.Mods {}, .Pause)
         v.key(ui.KeyIn.Char { ch: 80u32 }, ui.Mods {}, .Pause)
-        // The play area is 448 wide (well 310 + gap 14 + sidebar 124). Center that column in
-        // the window: it fills a 480-wide frame and sits in the middle of wider windows.
+        // The play area is 448 wide (well 310 + gap 14 + sidebar 124) inside the 480x760 design
+        // frame. Centre the frame in the window and scale it to fit; the near-black page fills
+        // the rest of the window around it.
         v.row("frame", ui.Box { w: .Fill, h: .Fill, justify: .Center, align: .Center, style: frame_style }) { mut v =>
             v.col("main", ui.Box { w: .Fixed { pt: 448.0 }, h: .Hug, gap: 10.0 }) { mut v =>
                 header(mut v, g)
@@ -307,7 +323,7 @@ pub fn draw(g: Game, mut v: ui.View<Msg>) {
             }
         }
         if g.phase != PHASE_PLAY {
-            overlay(mut v, g)
+            overlay(mut v, g, s)
         }
     }
 }
@@ -361,7 +377,8 @@ pub fn on(mut g: Game, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     move cmds
 }
 
-/// Native window entry: one 480x760 window that scales with the display DPI.
+/// Native window entry: one 480x760 window that scales with the display DPI. The whole game
+/// scales with the window; F11 toggles fullscreen (handled by the pkg/ui Windows shell).
 pub fn main() -> u8 {
     provide { ui.WindowHost } { ui.run("Bloodblocks", 480.0, 760.0, Game.new(), draw, on) }
 }
