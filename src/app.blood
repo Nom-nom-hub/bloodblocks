@@ -1,0 +1,504 @@
+/// Bloodblocks window, HUD and input. The same `draw`/`on` pair drives the native `pkg/ui` window
+/// (Direct3D 12 / DirectWrite on Windows) and the browser host over WebAssembly (`ui.web`).
+namespace bloodblocks
+
+/// Everything the window can send to `on`.
+@derive(Copy, Eq)
+pub enum Msg {
+    /// Move the falling piece one column left.
+    Left
+    /// Move the falling piece one column right.
+    Right
+    /// Rotate the falling piece clockwise.
+    Rotate
+    /// Soft drop (also the gravity tick).
+    Soft
+    /// Hard drop to the landing row and lock.
+    Hard
+    /// Toggle pause with P.
+    Pause
+    /// Start or restart from Enter (or a click on the start pill).
+    Start
+    /// Gravity tick tagged with the game generation that scheduled it.
+    Tick { gen: u64 }
+}
+
+// ---------------------------------------------------------------- palette
+
+fn c_page() -> ui.Color { ui.Color.srgb(8u8, 8u8, 12u8, 1.0) }
+fn c_panel() -> ui.Color { ui.Color.srgb(15u8, 15u8, 22u8, 1.0) }
+fn c_cell() -> ui.Color { ui.Color.srgb(18u8, 18u8, 27u8, 1.0) }
+fn c_crimson() -> ui.Color { ui.Color.srgb(229u8, 46u8, 62u8, 1.0) }
+fn c_ember() -> ui.Color { ui.Color.srgb(255u8, 172u8, 88u8, 1.0) }
+fn c_text() -> ui.Color { ui.Color.srgb(246u8, 238u8, 240u8, 1.0) }
+fn c_mute() -> ui.Color { ui.Color.srgb(156u8, 150u8, 166u8, 1.0) }
+fn c_dim() -> ui.Color { ui.Color.srgb(112u8, 108u8, 124u8, 1.0) }
+fn c_line() -> ui.Color { ui.Color.srgb(40u8, 27u8, 38u8, 1.0) }
+fn c_well_rim() -> ui.Color { ui.Color.srgb(92u8, 26u8, 40u8, 1.0) }
+
+/// Block colour for piece code 1..7 (I, O, T, S, Z, J, L), all in the crimson family.
+fn piece_color(p: u8) -> ui.Color {
+    match p {
+        1u8 => ui.Color.srgb(255u8, 48u8, 74u8, 1.0)
+        2u8 => ui.Color.srgb(255u8, 124u8, 60u8, 1.0)
+        3u8 => ui.Color.srgb(236u8, 66u8, 124u8, 1.0)
+        4u8 => ui.Color.srgb(255u8, 146u8, 166u8, 1.0)
+        5u8 => ui.Color.srgb(184u8, 20u8, 44u8, 1.0)
+        6u8 => ui.Color.srgb(148u8, 40u8, 80u8, 1.0)
+        _ => ui.Color.srgb(255u8, 178u8, 58u8, 1.0)
+    }
+}
+
+/// A fixed or filling text box with an explicit size, face and alignment inside the box.
+fn label(mut v: ui.View<Msg>, key: str, text: str, w: ui.Sizing, align: ui.TextAlign, c: ui.Color, pt: f32, face: u8) {
+    let st = v.style(ui.Style { color: .Some(c), font: ui.Font.aligned(pt, face, align) })
+    v.text_box(key, text, w, .Hug, st)
+}
+
+/// Style for one well or preview cell: 0 empty, 1..7 solid, 20..27 ghost of 1..7.
+fn cell_style(code: u8, solid: [ui.StyleId; 8], ghost: [ui.StyleId; 8], empty: ui.StyleId) -> ui.StyleId {
+    if code >= 1u8 && code <= 7u8 { return solid[code.to_u64()] }
+    if code >= 21u8 && code <= 27u8 { return ghost[(code - 20u8).to_u64()] }
+    empty
+}
+
+/// Build the 8 solid and 8 ghost cell styles, plus the empty cell style, once per frame.
+fn cell_styles(mut v: ui.View<Msg>) -> ([ui.StyleId; 8], [ui.StyleId; 8], ui.StyleId) {
+    let none = ui.StyleId.none()
+    let solid: [ui.StyleId; 8] = [none, none, none, none, none, none, none, none]
+    let ghost: [ui.StyleId; 8] = [none, none, none, none, none, none, none, none]
+    for p in 1..8u64 {
+        let c = piece_color(p.to_u8())
+        let rim = ui.Color.mix_srgb(c, ui.Color.srgb(255u8, 242u8, 242u8, 1.0), 0.55)
+        solid[p] = v.style(ui.Style {
+            bg: .Some(c)
+            radius: 5.0
+            border_w: 1.5
+            border: .Some(rim)
+            shadow_blur: 9.0
+            shadow_alpha: 0.5
+        })
+        ghost[p] = v.style(ui.Style {
+            bg: .Some(ui.Color.with_alpha(c, 0.13))
+            radius: 5.0
+            border_w: 1.0
+            border: .Some(ui.Color.with_alpha(c, 0.42))
+        })
+    }
+    let empty = v.style(ui.Style {
+        bg: .Some(c_cell())
+        radius: 5.0
+        border_w: 1.0
+        border: .Some(ui.Color.srgb(28u8, 28u8, 40u8, 1.0))
+    })
+    (solid, ghost, empty)
+}
+
+// ---------------------------------------------------------------- header
+
+fn header(mut v: ui.View<Msg>, g: Game) {
+    let bar = v.style(ui.Style { bg: .Some(c_crimson()), radius: 2.5, shadow_blur: 10.0, shadow_alpha: 0.55 })
+    let dot = v.style(ui.Style { bg: .Some(c_crimson()), radius: 3.5, corners: ui.CornerShape.Circle })
+    v.row("header", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+        v.row("brand", ui.Box { w: .Hug, h: .Hug, gap: 9.0, align: .Center }) { mut v =>
+            v.rect("brand_bar", ui.Box { w: .Fixed { pt: 5.0 }, h: .Fixed { pt: 22.0 }, style: bar })
+            label(mut v, "brand_name", "BLOODBLOCKS", .Fixed { pt: 236.0 }, .Left, c_text(), 24.0, ui.FACE_BOLD)
+        }
+        v.row("head_stat", ui.Box { w: .Hug, h: .Hug, gap: 7.0, align: .Center }) { mut v =>
+            v.rect("dot", ui.Box { w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 }, style: dot })
+            label(mut v, "level_tag", "LEVEL ${g.level}", .Fixed { pt: 80.0 }, .Right, c_mute(), 11.0, ui.FACE_SEMIBOLD)
+        }
+    }
+}
+
+// ---------------------------------------------------------------- well
+
+fn board(mut v: ui.View<Msg>, g: Game, solid: [ui.StyleId; 8], ghost: [ui.StyleId; 8], empty: ui.StyleId) {
+    let frame = v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(11u8, 11u8, 17u8, 1.0))
+        radius: 14.0
+        border_w: 1.0
+        border: .Some(c_well_rim())
+        pad: ui.Insets.all(6.0)
+        shadow_blur: 28.0
+        shadow_dy: 8.0
+        shadow_alpha: 0.4
+    })
+    v.col("well", ui.Box { w: .Fixed { pt: 310.0 }, h: .Fixed { pt: 610.0 }, gap: 2.0, style: frame }) { mut v =>
+        for r in 0..ROWS {
+            v.row("row${r}", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                for c in 0..COLS {
+                    let code = view_cell(g, c.to_i64(), r.to_i64())
+                    v.rect("cell${r}.${c}", ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, style: cell_style(code, solid, ghost, empty) })
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- sidebar
+
+fn stat_row(mut v: ui.View<Msg>, key: str, name: str, value: u64, c: ui.Color, pt: f32) {
+    let name_st = v.style(ui.Style { color: .Some(c_mute()), font: ui.Font.aligned(10.0, ui.FACE_SEMIBOLD, ui.TextAlign.Left) })
+    let val_st = v.style(ui.Style { color: .Some(c), font: ui.Font.aligned(pt, ui.FACE_SEMIBOLD, ui.TextAlign.Right) })
+    v.row(key, ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+        v.text_box("${key}_name", name, .Fill, .Hug, name_st)
+        v.text_box("${key}_value", "${value}", .Fixed { pt: 58.0 }, .Hug, val_st)
+    }
+}
+
+fn sidebar(mut v: ui.View<Msg>, g: Game, solid: [ui.StyleId; 8], ghost: [ui.StyleId; 8], empty: ui.StyleId) {
+    let card = v.style(ui.Style {
+        bg: .Some(c_panel())
+        radius: 12.0
+        border_w: 1.0
+        border: .Some(c_line())
+        pad: ui.Insets.all(10.0)
+    })
+    let label_st = v.style(ui.Style { color: .Some(c_mute()), font: ui.Font.aligned(10.0, ui.FACE_SEMIBOLD, ui.TextAlign.Left) })
+    let score_st = v.style(ui.Style { color: .Some(c_text()), font: ui.Font.aligned(20.0, ui.FACE_BOLD, ui.TextAlign.Left) })
+    let sep = v.style(ui.Style { bg: .Some(ui.Color.srgb(28u8, 24u8, 36u8, 1.0)), radius: 0.5 })
+
+    v.col("side", ui.Box { w: .Fixed { pt: 124.0 }, h: .Hug, gap: 10.0 }) { mut v =>
+        v.col("next_card", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: card }) { mut v =>
+            v.text_box("next_label", "NEXT", .Fill, .Hug, label_st)
+            v.col("next_grid", ui.Box { w: .Fill, h: .Hug, gap: 2.0, align: .Center }) { mut v =>
+                for r in 0..4u64 {
+                    v.row("nrow${r}", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }) { mut v =>
+                        for c in 0..4u64 {
+                            let code = preview_cell(g, c.to_i64(), r.to_i64())
+                            v.rect("ncell${r}.${c}", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, style: cell_style(code, solid, ghost, empty) })
+                        }
+                    }
+                }
+            }
+        }
+        v.col("score_card", ui.Box { w: .Fill, h: .Hug, gap: 2.0, style: card }) { mut v =>
+            v.text_box("score_label", "SCORE", .Fill, .Hug, label_st)
+            v.text_box("score_value", "${g.score}", .Fill, .Hug, score_st)
+        }
+        v.col("stats_card", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: card }) { mut v =>
+            stat_row(mut v, "lines", "LINES", g.lines, c_text(), 12.5)
+            v.rect("sep1", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: sep })
+            stat_row(mut v, "level", "LEVEL", g.level, c_text(), 12.5)
+            v.rect("sep2", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: sep })
+            stat_row(mut v, "best", "BEST", g.best, c_ember(), 12.5)
+        }
+    }
+}
+
+// ---------------------------------------------------------------- footer legend
+
+fn legend(mut v: ui.View<Msg>) {
+    let line = v.style(ui.Style { color: .Some(c_mute()), font: ui.Font.aligned(9.5, ui.FACE_MEDIUM, ui.TextAlign.Center) })
+    let dim = v.style(ui.Style { color: .Some(c_dim()), font: ui.Font.aligned(9.5, ui.FACE_MEDIUM, ui.TextAlign.Center) })
+    v.col("legend", ui.Box { w: .Fill, h: .Hug, gap: 2.0, align: .Center }) { mut v =>
+        v.text_box("legend_1", "← →  MOVE     ↑  ROTATE     ↓  SOFT DROP", .Fill, .Hug, line)
+        v.text_box("legend_2", "SPACE  HARD DROP     P  PAUSE     ENTER  START", .Fill, .Hug, dim)
+    }
+}
+
+// ---------------------------------------------------------------- overlays
+
+fn pill(mut v: ui.View<Msg>, key: str, text: str, filled: bool, msg: Msg) {
+    let st = if filled {
+        v.style(ui.Style {
+            bg: .Some(c_crimson())
+            radius: 12.0
+            pad: ui.Insets.xy(20.0, 12.0)
+            shadow_blur: 22.0
+            shadow_dy: 4.0
+            shadow_alpha: 0.5
+        })
+    } else {
+        v.style(ui.Style {
+            bg: .Some(ui.Color.srgb(26u8, 17u8, 26u8, 1.0))
+            radius: 12.0
+            border_w: 1.0
+            border: .Some(ui.Color.srgb(156u8, 38u8, 56u8, 1.0))
+            pad: ui.Insets.xy(20.0, 12.0)
+        })
+    }
+    let ink = if filled { ui.Color.srgb(255u8, 246u8, 247u8, 1.0) } else { c_text() }
+    let st_text = v.style(ui.Style { color: .Some(ink), font: ui.Font.aligned(12.0, ui.FACE_BOLD, ui.TextAlign.Center) })
+    v.row(key, ui.Box { w: .Fixed { pt: 320.0 }, h: .Hug, justify: .Center, align: .Center, style: st }) { mut v =>
+        v.on_click(msg)
+        v.text_box("${key}_label", text, .Fill, .Hug, st_text)
+    }
+}
+
+fn overlay(mut v: ui.View<Msg>, g: Game) {
+    let curtain = v.style(ui.Style {
+        overlay: true
+        blocks_input: false
+        bg: .Some(ui.Color.srgb(6u8, 6u8, 10u8, 0.87))
+        pad: ui.Insets { left: 26.0, top: 28.0, right: 26.0, bottom: 28.0, specified: true }
+    })
+    let kicker = v.style(ui.Style { color: .Some(c_crimson()), font: ui.Font.aligned(11.0, ui.FACE_BOLD, ui.TextAlign.Center) })
+    let logo = v.style(ui.Style { color: .Some(c_text()), font: ui.Font.aligned(36.0, ui.FACE_BOLD, ui.TextAlign.Center) })
+    let paused = v.style(ui.Style { color: .Some(c_text()), font: ui.Font.aligned(36.0, ui.FACE_BOLD, ui.TextAlign.Center) })
+    let over = v.style(ui.Style { color: .Some(ui.Color.srgb(255u8, 76u8, 94u8, 1.0)), font: ui.Font.aligned(36.0, ui.FACE_BOLD, ui.TextAlign.Center) })
+    let sub = v.style(ui.Style { color: .Some(c_mute()), font: ui.Font.aligned(10.5, ui.FACE_MEDIUM, ui.TextAlign.Center) })
+    let hint = v.style(ui.Style { color: .Some(c_dim()), font: ui.Font.aligned(10.0, ui.FACE_MEDIUM, ui.TextAlign.Center) })
+    let score_st = v.style(ui.Style { color: .Some(c_text()), font: ui.Font.aligned(18.0, ui.FACE_BOLD, ui.TextAlign.Center) })
+    let best_st = v.style(ui.Style { color: .Some(c_ember()), font: ui.Font.aligned(11.5, ui.FACE_SEMIBOLD, ui.TextAlign.Center) })
+    v.col("curtain", ui.Box { w: .Fill, h: .Fill, gap: 12.0, align: .Center, justify: .Center, style: curtain }) { mut v =>
+        if g.phase == PHASE_TITLE {
+            v.text_box("t_kicker", "A FALLING-BLOCK PUZZLE", .Fill, .Hug, kicker)
+            v.text_box("t_logo", "BLOODBLOCKS", .Fill, .Hug, logo)
+            v.text_box("t_sub", "Stack the blocks. Clear the lines. Keep the well alive.", .Fill, .Hug, sub)
+            v.spacer("t_gap", .Fill, .Fixed { pt: 12.0 })
+            pill(mut v, "t_start", "PRESS ENTER TO START", true, .Start)
+            v.text_box("t_hint1", "Arrows move and rotate  ·  Space hard drops", .Fill, .Hug, hint)
+            v.text_box("t_hint2", "P pauses  ·  Enter restarts  ·  Best ${g.best}", .Fill, .Hug, hint)
+        }
+        if g.phase == PHASE_PAUSE {
+            v.text_box("p_kicker", "TAKE A BREATH", .Fill, .Hug, kicker)
+            v.text_box("p_title", "PAUSED", .Fill, .Hug, paused)
+            v.text_box("p_score", "SCORE ${g.score}", .Fill, .Hug, sub)
+            v.spacer("p_gap", .Fill, .Fixed { pt: 12.0 })
+            pill(mut v, "p_resume", "PRESS P TO RESUME", true, .Pause)
+        }
+        if g.phase == PHASE_OVER {
+            v.text_box("o_kicker", "THE WELL IS FULL", .Fill, .Hug, kicker)
+            v.text_box("o_title", "GAME OVER", .Fill, .Hug, over)
+            v.text_box("o_score", "SCORE ${g.score}", .Fill, .Hug, score_st)
+            v.text_box("o_best", "BEST ${g.best}", .Fill, .Hug, best_st)
+            v.spacer("o_gap", .Fill, .Fixed { pt: 12.0 })
+            pill(mut v, "o_start", "PRESS ENTER TO PLAY AGAIN", true, .Start)
+        }
+    }
+}
+
+// ---------------------------------------------------------------- frame
+
+/// Draw one frame of Bloodblocks: header, well, sidebar, control legend and, when not playing, the overlay.
+pub fn draw(g: Game, mut v: ui.View<Msg>) {
+    let (solid, ghost, empty) = cell_styles(mut v)
+    let root = v.style(ui.Style {
+        bg: .Some(c_page())
+        pad: ui.Insets { left: 16.0, top: 12.0, right: 16.0, bottom: 12.0, specified: true }
+    })
+    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root }) { mut v =>
+        v.key(ui.KeyIn.Left, ui.Mods {}, .Left)
+        v.key(ui.KeyIn.Right, ui.Mods {}, .Right)
+        v.key(ui.KeyIn.Up, ui.Mods {}, .Rotate)
+        v.key(ui.KeyIn.Down, ui.Mods {}, .Soft)
+        v.key(ui.KeyIn.Space, ui.Mods {}, .Hard)
+        v.key(ui.KeyIn.Enter, ui.Mods {}, .Start)
+        v.key(ui.KeyIn.Char { ch: 112u32 }, ui.Mods {}, .Pause)
+        v.key(ui.KeyIn.Char { ch: 80u32 }, ui.Mods {}, .Pause)
+        v.col("main", ui.Box { w: .Fill, h: .Fill, gap: 10.0, justify: .Center }) { mut v =>
+            header(mut v, g)
+            v.row("body", ui.Box { w: .Fill, h: .Hug, gap: 14.0 }) { mut v =>
+                board(mut v, g, solid, ghost, empty)
+                sidebar(mut v, g, solid, ghost, empty)
+            }
+            legend(mut v)
+        }
+        if g.phase != PHASE_PLAY {
+            overlay(mut v, g)
+        }
+    }
+}
+
+// ---------------------------------------------------------------- update
+
+/// Apply one message to the game and schedule the next gravity tick.
+pub fn on(mut g: Game, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Left => { let _ = try_move(mut g, -1) }
+        .Right => { let _ = try_move(mut g, 1) }
+        .Rotate => { let _ = try_rotate(mut g) }
+        .Soft => { if g.phase == PHASE_PLAY { let _ = soft_drop(mut g) } }
+        .Hard => {
+            if g.phase == PHASE_PLAY {
+                hard_drop(mut g)
+                if g.phase == PHASE_PLAY {
+                    let gen = g.gen
+                    cmds.after(std.time.millis(interval_ms(g.level).to_i64()), .Tick { gen: gen })
+                }
+            }
+        }
+        .Pause => {
+            if g.phase == PHASE_PLAY {
+                g.phase = PHASE_PAUSE
+                g.gen += 1u64
+            } else if g.phase == PHASE_PAUSE {
+                g.phase = PHASE_PLAY
+                g.gen += 1u64
+                let gen = g.gen
+                cmds.after(std.time.millis(interval_ms(g.level).to_i64()), .Tick { gen: gen })
+            }
+        }
+        .Start => {
+            if g.phase == PHASE_TITLE || g.phase == PHASE_OVER {
+                start(mut g)
+                let gen = g.gen
+                cmds.after(std.time.millis(interval_ms(g.level).to_i64()), .Tick { gen: gen })
+            }
+        }
+        .Tick { gen: tick_gen } => {
+            if g.phase == PHASE_PLAY && tick_gen == g.gen {
+                let _ = soft_drop(mut g)
+                if g.phase == PHASE_PLAY {
+                    let gen = g.gen
+                    cmds.after(std.time.millis(interval_ms(g.level).to_i64()), .Tick { gen: gen })
+                }
+            }
+        }
+    }
+    move cmds
+}
+
+/// Native window entry: one 480x760 window that scales with the display DPI.
+pub fn main() -> u8 {
+    provide { ui.WindowHost } { ui.run("Bloodblocks", 480.0, 760.0, Game.new(), draw, on) }
+}
+
+// ---------------------------------------------------------------- browser host
+
+struct SurfaceState {
+    model: Game
+    surface: ui.web.Surface<Msg>
+}
+
+/// Open a browser surface holding one game.
+@export("open_surface")
+pub fn open_surface(width: f32, height: f32, reduced: bool) -> u64 {
+    std.hot.box_new<SurfaceState>(SurfaceState {
+        model: Game.new()
+        surface: ui.web.Surface.open<Msg>(width, height, reduced)
+    })
+}
+
+/// Free a browser surface.
+@export("close_surface")
+pub fn close_surface(handle: u64) -> bool {
+    std.hot.try_box_drop<SurfaceState>(handle)
+}
+
+/// Advance the browser surface by one host event (pointer, key, resize or tick) and write the frame header.
+@export("step_surface")
+pub fn step_surface(handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i32, mut header: [u32]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<SurfaceState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<SurfaceState>(handle, move s) }
+    let h = s.surface.step_with(mut s.model, now_ns, kind, mods, a, b, draw, on)
+    ui.web.write_header(h, mut header)
+}
+
+/// Text edits never apply to Bloodblocks (it has no text fields); kept for host ABI completeness.
+@export("edit_surface")
+pub fn edit_surface(handle: u64, id: u64, time_ns: u64, basis: u64, command: u32, anchor: u32, caret: u32, data: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<SurfaceState>(handle) else { return false }
+    defer { std.hot.box_put<SurfaceState>(handle, move s) }
+    s.surface.edit_with(mut s.model, id, time_ns, basis, command, anchor, caret, data, draw, on)
+}
+
+/// Copy the frame's text bytes out of the surface.
+@export("read_surface_text")
+pub fn read_surface_text(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<SurfaceState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<SurfaceState>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_text(mut out[0u64..len])
+}
+
+/// Copy the frame's rounded rectangles out of the surface.
+@export("read_surface_quads")
+pub fn read_surface_quads(handle: u64, mut out: [ui.engine.QuadInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<SurfaceState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<SurfaceState>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_quads(mut out[0u64..len])
+}
+
+/// Copy the frame's triangles out of the surface.
+@export("read_surface_tris")
+pub fn read_surface_tris(handle: u64, mut out: [ui.engine.TriInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<SurfaceState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<SurfaceState>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_tris(mut out[0u64..len])
+}
+
+/// Copy the frame's icon runs out of the surface.
+@export("read_surface_icons")
+pub fn read_surface_icons(handle: u64, mut out: [ui.engine.IconRun]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<SurfaceState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<SurfaceState>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_icons(mut out[0u64..len])
+}
+
+/// Copy the frame's text runs out of the surface.
+@export("read_surface_runs")
+pub fn read_surface_runs(handle: u64, mut out: [ui.engine.TextRun]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<SurfaceState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<SurfaceState>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_runs(mut out[0u64..len])
+}
+
+/// Copy the frame's glyphs out of the surface.
+@export("read_surface_glyphs")
+pub fn read_surface_glyphs(handle: u64, mut out: [ui.engine.GlyphInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<SurfaceState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<SurfaceState>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_glyphs(mut out[0u64..len])
+}
+
+/// Copy the frame's strokes out of the surface.
+@export("read_surface_strokes")
+pub fn read_surface_strokes(handle: u64, mut out: [ui.engine.StrokeInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<SurfaceState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<SurfaceState>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_strokes(mut out[0u64..len])
+}
+
+/// Copy the frame's images out of the surface.
+@export("read_surface_images")
+pub fn read_surface_images(handle: u64, mut out: [ui.engine.ImageInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<SurfaceState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<SurfaceState>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_images(mut out[0u64..len])
+}
+
+/// Copy the frame's clips out of the surface.
+@export("read_surface_clips")
+pub fn read_surface_clips(handle: u64, mut out: [ui.engine.ClipRect]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<SurfaceState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<SurfaceState>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_clips(mut out[0u64..len])
+}
+
+/// Copy the frame's accessible controls out of the surface.
+@export("read_surface_controls")
+pub fn read_surface_controls(handle: u64, mut out: [ui.engine.A11yNode]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<SurfaceState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<SurfaceState>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_controls(mut out[0u64..len])
+}
+
+/// Copy the frame's accessibility names out of the surface.
+@export("read_surface_names")
+pub fn read_surface_names(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<SurfaceState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<SurfaceState>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_names(mut out[0u64..len])
+}
+
+/// Copy the frame's portal placements out of the surface.
+@export("read_surface_surfaces")
+pub fn read_surface_surfaces(handle: u64, mut out: [ui.web.SurfaceWire]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<SurfaceState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<SurfaceState>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_surfaces(mut out[0u64..len])
+}
