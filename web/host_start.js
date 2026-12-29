@@ -310,7 +310,7 @@ export async function start(opts = {}) {
       if (!point(ev.up, e)) send(ev.cancel)
     }
     const onPointerCancel = e => {
-      if (pointer === null || pointer.e.pointerId !== pointer) return
+      if (pointer === null || e.pointerId !== pointer) return
       releasePointer()
       send(ev.cancel)
     }
