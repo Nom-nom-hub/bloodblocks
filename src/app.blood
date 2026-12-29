@@ -78,11 +78,14 @@ fn cell_styles(mut v: ui.View<Msg>) -> ([ui.StyleId; 8], [ui.StyleId; 8], ui.Sty
             shadow_blur: 9.0
             shadow_alpha: 0.5
         })
+        // Resting preview: a visible tinted fill and a bright rim, but no shadow and much
+        // less weight than the solid block, so it reads clearly without competing with it.
+        let rim_soft = ui.Color.mix_srgb(c, ui.Color.srgb(255u8, 235u8, 238u8, 1.0), 0.22)
         ghost[p] = v.style(ui.Style {
-            bg: .Some(ui.Color.with_alpha(c, 0.13))
+            bg: .Some(ui.Color.with_alpha(c, 0.24))
             radius: 5.0
-            border_w: 1.0
-            border: .Some(ui.Color.with_alpha(c, 0.42))
+            border_w: 1.5
+            border: .Some(ui.Color.with_alpha(rim_soft, 0.88))
         })
     }
     let empty = v.style(ui.Style {
@@ -275,8 +278,11 @@ fn overlay(mut v: ui.View<Msg>, g: Game) {
 /// Draw one frame of Bloodblocks: header, well, sidebar, control legend and, when not playing, the overlay.
 pub fn draw(g: Game, mut v: ui.View<Msg>) {
     let (solid, ghost, empty) = cell_styles(mut v)
-    let root = v.style(ui.Style {
-        bg: .Some(c_page())
+    // Near-black page that fills the whole window, so a window wider than the game still reads
+    // as one finished screen. The root has no padding, so the pause and game-over curtain
+    // dims the whole window.
+    let root = v.style(ui.Style { bg: .Some(c_page()) })
+    let frame_style = v.style(ui.Style {
         pad: ui.Insets { left: 16.0, top: 12.0, right: 16.0, bottom: 12.0, specified: true }
     })
     v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root }) { mut v =>
@@ -288,13 +294,17 @@ pub fn draw(g: Game, mut v: ui.View<Msg>) {
         v.key(ui.KeyIn.Enter, ui.Mods {}, .Start)
         v.key(ui.KeyIn.Char { ch: 112u32 }, ui.Mods {}, .Pause)
         v.key(ui.KeyIn.Char { ch: 80u32 }, ui.Mods {}, .Pause)
-        v.col("main", ui.Box { w: .Fill, h: .Fill, gap: 10.0, justify: .Center }) { mut v =>
-            header(mut v, g)
-            v.row("body", ui.Box { w: .Fill, h: .Hug, gap: 14.0 }) { mut v =>
-                board(mut v, g, solid, ghost, empty)
-                sidebar(mut v, g, solid, ghost, empty)
+        // The play area is 448 wide (well 310 + gap 14 + sidebar 124). Center that column in
+        // the window: it fills a 480-wide frame and sits in the middle of wider windows.
+        v.row("frame", ui.Box { w: .Fill, h: .Fill, justify: .Center, align: .Center, style: frame_style }) { mut v =>
+            v.col("main", ui.Box { w: .Fixed { pt: 448.0 }, h: .Hug, gap: 10.0 }) { mut v =>
+                header(mut v, g)
+                v.row("body", ui.Box { w: .Fill, h: .Hug, gap: 14.0 }) { mut v =>
+                    board(mut v, g, solid, ghost, empty)
+                    sidebar(mut v, g, solid, ghost, empty)
+                }
+                legend(mut v)
             }
-            legend(mut v)
         }
         if g.phase != PHASE_PLAY {
             overlay(mut v, g)
