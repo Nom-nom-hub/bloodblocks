@@ -1,0 +1,24 @@
+name: assemble-shots
+on:
+  push:
+    branches: [stage-5-layout]
+    paths: ['chunks/GO']
+permissions:
+  contents: write
+jobs:
+  assemble:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: stage-5-layout
+      - name: Assemble
+        run: python3 .github/assemble.py
+      - name: Commit
+        run: |
+          git config user.name Teck
+          git config user.email ftwenty903@gmail.com
+          git add screenshots
+          git diff --cached --quiet || git commit -m "Replace the screenshots with the 1280, 480 and 360 wide run"
+          git pull --rebase origin stage-5-layout
+          git push origin HEAD:stage-5-layout
