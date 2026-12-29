@@ -2,15 +2,17 @@
 
 A falling-block puzzle game written in [Blood](https://github.com/anomalyco/blood), on a dark
 theme: crimson and blood-red pieces on near-black, a 10x20 well, a next-piece preview and a live
-score panel. It is one Blood package that builds two ways from the same UI code:
+score panel. Completed rows and columns flash bright white-pink and burst out over about 250 ms
+before they vanish, like Block Blast. It is one Blood package that builds two ways from the same
+UI code:
 
 - **Windows x86-64** with Blood's `pkg/ui` (Direct3D 12 + DirectWrite, one 480x760 window that
   scales with the display DPI). The whole game scales with the window: resizing, maximising or
   pressing F11 to go fullscreen fills the window with the game at the largest size that fits.
 - **Browser** as WebAssembly (`ui.web`, Canvas 2D) behind a thin `web/index.html`.
 
-![Title screen](screenshots/06-title-1280.png)
-![Line clear](screenshots/03-line-clear-480.png)
+![Row clear flash at 480x760](screenshots/02-row-flash-480.png)
+![Column clear flash at 1920x1080](screenshots/18-col-flash-1920.png)
 
 ## How to play
 
@@ -28,10 +30,17 @@ Clicking the window gives it focus; the mouse is never needed to play. F11 is ha
 `pkg/ui` Windows shell; the game leaves it enabled.
 
 Pieces lock as soon as they land on the stack or the floor, or when the next gravity tick cannot
-move them down. Full rows clear and score 100, 300, 500 or 800 points times the current level (one
-to four rows). The level goes up every ten cleared rows, and gravity speeds up with each level
-(800 ms per row at level 1, down to 100 ms from level 13). The game ends when a new piece cannot
-enter the well, and the best score of the session is kept until the window closes.
+move them down. When a lock fills any row or any column, every full row and every full column
+clears together. The blocks of those lines flash bright white-pink, pop out, then shrink and fade
+over 250 ms; during that flash the next piece waits, the game keys do nothing, and the score and
+lines update when the flash ends: the lines vanish, the rows above a cleared row fall, and the
+next piece starts. Keys answer again as soon as the flash is over. A single placement can clear a
+row and a column at once; the block where they cross counts once. A clear scores 100, 300, 500,
+800, 1200, 1600, 2000 or 2500 points times the current level for one to eight or more lines, so a
+double (two rows, or a row plus a column) scores 300 against 200 for two single clears. The level
+goes up every ten cleared rows, and gravity speeds up with each level (800 ms per row at level 1,
+down to 100 ms from level 13). The game ends when a new piece cannot enter the well, and the best
+score of the session is kept until the window closes.
 
 Three small extras beyond the core rules: a ghost outline shows where the piece will land (a tinted
 cell with a bright rim, lighter than a real block but clearly visible on the dark well), pieces
@@ -42,10 +51,10 @@ of the session.
 
 | Path | What it is |
 | --- | --- |
-| `dist/bloodblocks.exe` | The prebuilt Windows x86-64 executable (single window, no console). The previous build ran on the owner's Windows PC; this build adds window scaling and F11 and is **not yet run on Windows**; see below. |
-| `src/game.blood` | The rules: well, pieces, rotation and kicks, drops, locking, line clears, score, level speed, the seven-bag randomizer. No UI imports. |
-| `src/game_tests.blood` | Eleven tests for the rules (`blood test --engine vm`). |
-| `src/app.blood` | The UI in `pkg/ui`: window, board, preview, score panel, overlays, key handling, gravity timer, and the window-fit scale that grows the whole 480x760 game with the window. Also the WebAssembly surface exports. |
+| `dist/bloodblocks.exe` | The prebuilt Windows x86-64 executable (single window, no console). The previous build ran on the owner's Windows PC; this build adds the row/column clear flash and is **not yet run on Windows**; see below. |
+| `src/game.blood` | The rules: well, pieces, rotation and kicks, drops, locking, full row and column detection, the deferred clear (`finish_clear`), combo score, level speed, the seven-bag randomizer. No UI imports. |
+| `src/game_tests.blood` | Fourteen tests for the rules (`blood test --engine vm`). |
+| `src/app.blood` | The UI in `pkg/ui`: window, board, preview, score panel, overlays, key handling, the clear-flash animation and timer, gravity timer, and the window-fit scale that grows the whole 480x760 game with the window. Also the WebAssembly surface exports. |
 | `web/` | The browser build: `index.html`, the vendored runtime scripts (`host.js`, `render.js` and their `host_*.js` / `render_*.js` modules, split from Blood v0.0.26 `pkg/ui/web/js`, with the local patches marked "Bloodblocks patch") and `build.sh`. The WebGPU/WGSL path is disabled, so `ui.wgsl` is not shipped. `build.sh` writes the built `surface.wasm` here; it is a build output and is not committed. |
 | `screenshots/` | Browser screenshots taken during verification at 1920x1080, 1280x800 and 480x760; the list is under "What was verified". |
 
@@ -75,16 +84,18 @@ executable can be attached to the release on the GitHub Releases page.
 
 ### Notes on the cross-build, and what is untested
 
-There have been three builds of `dist/bloodblocks.exe`:
+There have been four builds of `dist/bloodblocks.exe`:
 
 1. The first build was attached to `v0.1.0` and never ran anywhere.
 2. The second build was run by the owner on a Windows PC. It opened and played, but when the
    window was maximised the game stayed a small fixed column in the middle of the window.
-3. The committed build (1,366,016 bytes, sha256
-   `5a9dcb69c51b74d23a946c90ca79420d71673eaf08f7a78439b8701c8be1b003`) adds window scaling and
-   F11 fullscreen. **It has not been run on Windows yet.**
+3. The third build added window scaling and F11 fullscreen; it was not run on Windows.
+4. The committed build (1,378,304 bytes, sha256
+   `461c1a0a93313b5e29a530bf1b7078c9361f59a78470431221e9a5ef8dc76b94`) adds the Block Blast
+   style clear: full rows and columns flash and burst out over about 250 ms before they vanish,
+   with the combo score. **It has not been run on Windows yet**, and the owner should try it.
 
-All three were cross-compiled on Linux x86-64 (not on Windows) with Blood 0.0.26, Clang/LLVM 18
+All four were cross-compiled on Linux x86-64 (not on Windows) with Blood 0.0.26, Clang/LLVM 18
 and `lld-link`, using the MSVC CRT and Windows SDK headers and import libraries fetched by
 [xwin](https://github.com/Jake-Shadle/xwin) (`--accept-license --cache-dir <dir> splat --output
 <dir>`). The `BLOOD_CC` wrapper added `-isystem` for `crt/include`,
@@ -93,8 +104,8 @@ and `lld-link`, using the MSVC CRT and Windows SDK headers and import libraries 
 `INCLUDE` listed the same include directories so Blood's external-package header check admitted
 them. The result is a PE32+ x86-64 GUI executable importing `d3d12.dll`, `dxgi.dll`, `DWrite.dll`,
 `dcomp.dll`, `dwmapi.dll`, `USER32.dll`, `GDI32.dll`, `KERNEL32.dll`, `VCRUNTIME140.dll` and the
-UCRT. The committed build was inspected (`file`, `objdump -p`) only; its rendering, the new
-scaling, F11 and the keyboard handling on a real machine are untested until the owner runs it.
+UCRT. The committed build was inspected (`file`, `objdump -p`) only; its rendering, the scaling, F11,
+the clear flash and the keyboard handling on a real machine are untested until the owner runs it.
 
 ## Build for the browser (WebAssembly)
 
@@ -139,33 +150,43 @@ blood test --engine vm
 
 Everything below was run on Linux x86-64:
 
-- `blood check` passes; `blood test --engine vm` runs 11 tests, all pass. (The native test engine
-  could not link in the build container; the VM engine runs the same tests.)
+- `blood check` passes; `blood test --engine vm` runs 14 tests, all pass. (The native test engine
+  could not link in the build container; the VM engine runs the same tests.) The clear tests
+  cover: a full row clearing for 100, a full column clearing for 100, four rows scoring 800, a
+  level-two clear scoring double, a row and a column completed together counting the crossing
+  block once with the rows above falling, a double scoring more than two singles, input blocked
+  and the well unchanged while the clear is pending, and `finish_clear` doing nothing when no
+  clear is pending.
 - The WebAssembly build was loaded in Chromium (Canvas 2D), served over HTTP, and played with the
-  keyboard at 480x760, 1280x800 and 1920x1080 viewports: the title screen, Enter to start, Left,
-  Right and Up to move and rotate, Down to soft drop, Space to hard drop, gravity ticks, P to pause
-  and resume, line clears (the LINES counter and score rose after the first, second and third
-  cleared rows), the game-over overlay, and Enter to restart with the session best kept. No script
-  errors were shown and `document.documentElement.scrollWidth` equalled the window width at each
-  size (no horizontal overflow). The surface and its canvas filled the whole window at each size
-  (backing stores 480x760, 1280x800 and 1920x1080 at a device pixel ratio of 1). The game now grows
-  with the window: at 1920x1080 the 480x760 design frame is scaled by about 1.42 and fills the
-  height (well about 440 px wide, blocks about 40 px, centred at x 960), at 1280x800 by about 1.05,
-  and at 480x760 it is 1.0 (play column x 16-462, unchanged from the original look). Living-resize
-  was also tried on one running page (480x760, 1920x1080, 1280x800, 480x760, 360x700): the game
-  kept its board and keys kept working after each resize, and at 360x700 the column shrank to fit
-  (x 12-346) with nothing cut. Frame rate was not measured instrumentally (the page redraws from
-  the host's animation-frame loop).
+  keyboard at 480x760, 1280x800 and 1920x1080 viewports. A real play sequence of key presses
+  cleared a row (score 142 to 242, lines 0 to 1, the row vanished after the flash), a column
+  (score 664 to 764, lines 0 to 1, the full column vanished; its blocks flashed white-pink over
+  the whole height of the well), and two rows at once (score 240 to 540, lines 0 to 2, so the
+  double scored 300). The flash frame and the after frame were captured at each size. A Left
+  press right after the row clear moved the next piece and the keys worked normally afterwards.
+  No script errors were shown and `document.documentElement.scrollWidth` equalled the window
+  width at each size (no horizontal overflow). The surface and its canvas filled the whole window
+  at each size. The game scales with the window: at 1920x1080 the 480x760 design frame is scaled
+  by about 1.42 (well about 440 px wide, blocks about 40 px, centred at x 960), at 1280x800 by
+  about 1.05, and at 480x760 it is 1.0. Frame rate was not measured instrumentally (the page
+  redraws from the host's animation-frame loop); the flash frames were taken within about 100 ms
+  of the drop, so an exact 250 ms timing was not measured from screenshots.
+- **Row plus column in one placement**: the rules tests cover it (the crossing block counts once,
+  the clear scores 300, the rows above fall), but it was **not** reached through keyboard play in
+  Chromium. In the 10x20 well with the top spawn corridor (columns 3-6, rows 0-1) a row and a
+  column cannot both be completed by one ordinary placement without a pre-built stack of about
+  40 pieces; the attempts were not completed. The double score was checked in Chromium with two
+  rows cleared at once instead.
   Screenshots taken in that run are in `screenshots/` as palette PNGs of 48 colours (to keep the
-  repository small): `01-title-480.png`, `02-playing-480.png`, `03-line-clear-480.png`,
-  `04-gameover-480.png`, `05-restart-480.png` (480x760); `06-title-1280.png`,
-  `07-playing-1280.png`, `08-paused-1280.png`, `09-line-clear-1280.png`, `10-gameover-1280.png`
-  (1280x800); `11-title-1920.png`, `12-playing-1920.png`, `13-line-clear-1920.png`,
-  `14-paused-1920.png`, `15-gameover-1920.png`, `16-restart-1920.png` (1920x1080).
-- The Windows executable: the previous build ran on the owner's Windows PC (it opened and played,
-  but stayed a small column when maximised). The committed build that adds window scaling and F11
-  was cross-compiled and inspected (`file`, `objdump -p`), but **it has not been run on Windows**.
-  Its scaling, F11 fullscreen, Direct3D 12/DirectWrite rendering and keyboard handling on Windows
+  repository small): `01-playing-480.png`, `02-row-flash-480.png`, `03-row-after-480.png`,
+  `04-col-flash-480.png`, `05-col-after-480.png`, `06-double-flash-480.png`,
+  `07-double-after-480.png` (480x760); `08-playing-1280.png` to `14-double-after-1280.png`
+  (1280x800); `15-playing-1920.png` to `21-double-after-1920.png` (1920x1080), in the order
+  playing, row flash, row after, column flash, column after, double flash, double after.
+- The Windows executable: an earlier build ran on the owner's Windows PC (it opened and played,
+  but stayed a small column when maximised). The committed build that adds the clear flash was
+  cross-compiled and inspected (`file`, `objdump -p`), but **it has not been run on Windows**.
+  Its rendering, the scaling, F11 fullscreen, the clear flash and keyboard handling on Windows
   are untested until the owner runs it.
 
 ## License
