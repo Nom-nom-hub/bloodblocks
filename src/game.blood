@@ -1,0 +1,332 @@
+/// Bloodblocks game rules: a 10x20 well, seven falling pieces, line clears, levels and score.
+/// Nothing here imports the UI, so every rule is covered by `blood test`.
+namespace bloodblocks
+
+/// Number of columns in the well.
+pub const COLS: u64 = 10u64
+/// Number of rows in the well.
+pub const ROWS: u64 = 20u64
+
+/// Title screen: waiting for Enter.
+pub const PHASE_TITLE: u8 = 0u8
+/// A piece is falling.
+pub const PHASE_PLAY: u8 = 1u8
+/// The game is paused with P.
+pub const PHASE_PAUSE: u8 = 2u8
+/// The stack reached the top; Enter starts a new game.
+pub const PHASE_OVER: u8 = 3u8
+
+/// Piece codes stored in the board: 1 I, 2 O, 3 T, 4 S, 5 Z, 6 J, 7 L.
+pub const PIECE_I: u8 = 1u8
+/// O piece code.
+pub const PIECE_O: u8 = 2u8
+/// T piece code.
+pub const PIECE_T: u8 = 3u8
+/// S piece code.
+pub const PIECE_S: u8 = 4u8
+/// Z piece code.
+pub const PIECE_Z: u8 = 5u8
+/// J piece code.
+pub const PIECE_J: u8 = 6u8
+/// L piece code.
+pub const PIECE_L: u8 = 7u8
+
+/// All seven pieces are still in the bag (bits 0..6).
+pub const BAG_FULL: u64 = 127u64
+
+/// The whole game state. `board` holds `ROWS * COLS` cells in row-major order.
+pub struct Game {
+    board: Vec<u8>
+    cur: u8 = 0u8
+    cur_r: u8 = 0u8
+    cur_x: i64 = 3
+    cur_y: i64 = 0
+    next: u8 = 0u8
+    bag: u64 = 0u64
+    rng: u64 = 88172645463325252u64
+    score: u64 = 0u64
+    lines: u64 = 0u64
+    level: u64 = 1u64
+    best: u64 = 0u64
+    phase: u8 = 0u8
+    gen: u64 = 0u64
+}
+
+/// A fresh game on the title screen with an empty well.
+pub fn Game.new() -> Game {
+    Game { board: Vec.filled(ROWS * COLS, 0u8) }
+}
+
+/// xorshift64 step; wrapping keeps the generator well defined on every input.
+@overflow(wrap)
+fn next_rand(mut g: Game) -> u64 {
+    let x = g.rng
+    let a = x ^ (x << 13)
+    let b = a ^ (a >> 7)
+    let c = b ^ (b << 17)
+    g.rng = c
+    c
+}
+
+/// Width of the square box a piece rotates in: 4 for I, 2 for O, 3 for the rest.
+pub fn piece_box(p: u8) -> i64 {
+    match p {
+        1u8 => 4
+        2u8 => 2
+        _ => 3
+    }
+}
+
+/// The cell at `idx` (0..3) of piece `p` at rotation `rot`, inside its rotation box.
+pub fn shape_cell(p: u8, rot: u8, idx: u64) -> (i64, i64) {
+    let (bx, by): (i64, i64) = match p {
+        1u8 => match idx { 0u64 => (0, 1), 1u64 => (1, 1), 2u64 => (2, 1), _ => (3, 1) }
+        2u8 => match idx { 0u64 => (0, 0), 1u64 => (1, 0), 2u64 => (0, 1), _ => (1, 1) }
+        3u8 => match idx { 0u64 => (1, 0), 1u64 => (0, 1), 2u64 => (1, 1), _ => (2, 1) }
+        4u8 => match idx { 0u64 => (1, 0), 1u64 => (2, 0), 2u64 => (0, 1), _ => (1, 1) }
+        5u8 => match idx { 0u64 => (0, 0), 1u64 => (1, 0), 2u64 => (1, 1), _ => (2, 1) }
+        6u8 => match idx { 0u64 => (0, 0), 1u64 => (0, 1), 2u64 => (1, 1), _ => (2, 1) }
+        _ => match idx { 0u64 => (2, 0), 1u64 => (0, 1), 2u64 => (1, 1), _ => (2, 1) }
+    }
+    let n = piece_box(p)
+    let x = bx
+    let y = by
+    let turns = rot % 4u8
+    loop (k: u64 = 0u64) {
+        if k >= turns.to_u64() { break }
+        let nx = n - 1 - y
+        y = x
+        x = nx
+        continue(k + 1u64)
+    }
+    (x, y)
+}
+
+/// Spawn column for a piece: centered inside the 10-wide well.
+pub fn spawn_x(p: u8) -> i64 {
+    match p {
+        1u8 => 3
+        2u8 => 4
+        _ => 3
+    }
+}
+
+/// True when piece `p` at rotation `rot` with its box origin at `(px, py)` hits a wall, the floor
+/// or a filled cell.
+pub fn collides(g: Game, p: u8, rot: u8, px: i64, py: i64) -> bool {
+    for i in 0..4u64 {
+        let (cx, cy) = shape_cell(p, rot, i)
+        let x = px + cx
+        let y = py + cy
+        if x < 0 || x >= 10 || y >= 20 || y < -2 { return true }
+        if y >= 0 && g.board[(y * 10 + x).to_u64()] != 0u8 { return true }
+    }
+    false
+}
+
+/// Take the next piece from the 7-bag, refilling the bag when it is empty.
+fn draw_piece(mut g: Game) -> u8 {
+    if g.bag == 0u64 { g.bag = BAG_FULL }
+    let total = 0u64
+    for i in 0..7u64 {
+        if (g.bag & (1u64 << i)) != 0u64 { total += 1u64 }
+    }
+    let pick = next_rand(mut g) % total
+    let seen = 0u64
+    let chosen = 0u8
+    for i in 0..7u64 {
+        if (g.bag & (1u64 << i)) != 0u64 {
+            if seen == pick {
+                chosen = (i + 1u64).to_u8()
+                g.bag = g.bag ^ (1u64 << i)
+            }
+            seen += 1u64
+        }
+    }
+    chosen
+}
+
+/// Put the queued piece at the top of the well. Ends the game when it cannot enter.
+fn spawn(mut g: Game) {
+    g.cur = g.next
+    g.next = draw_piece(mut g)
+    g.cur_r = 0u8
+    g.cur_x = spawn_x(g.cur)
+    g.cur_y = 0
+    if g.cur == 0u8 || collides(g, g.cur, g.cur_r, g.cur_x, g.cur_y) {
+        g.phase = PHASE_OVER
+        if g.score > g.best { g.best = g.score }
+    }
+}
+
+/// Start (or restart) a game: empty well, level 1, a fresh bag, first piece in play.
+pub fn start(mut g: Game) {
+    for i in 0..(ROWS * COLS) { g.board[i] = 0u8 }
+    g.score = 0u64
+    g.lines = 0u64
+    g.level = 1u64
+    g.bag = 0u64
+    g.cur = 0u8
+    g.next = 0u8
+    g.phase = PHASE_PLAY
+    g.gen += 1u64
+    g.next = draw_piece(mut g)
+    spawn(mut g)
+}
+
+/// Gravity delay in milliseconds for `level` (level 1 is slow, level 13 and up is fast).
+pub fn interval_ms(level: u64) -> u64 {
+    if level >= 13u64 { return 100u64 }
+    800u64 - (level - 1u64) * 62u64
+}
+
+/// Level reached after clearing `lines` lines in total: one level per ten lines.
+pub fn level_for(lines: u64) -> u64 {
+    lines / 10u64 + 1u64
+}
+
+/// Move the falling piece sideways by `dx` cells. False when a wall or block is in the way.
+pub fn try_move(mut g: Game, dx: i64) -> bool {
+    if g.phase != PHASE_PLAY { return false }
+    if collides(g, g.cur, g.cur_r, g.cur_x + dx, g.cur_y) { return false }
+    g.cur_x += dx
+    true
+}
+
+/// Rotate the falling piece clockwise, kicking it off walls and blocks when needed.
+pub fn try_rotate(mut g: Game) -> bool {
+    if g.phase != PHASE_PLAY { return false }
+    let nr = (g.cur_r + 1u8) % 4u8
+    let kicks: [(i64, i64); 5] = [(0, 0), (-1, 0), (1, 0), (-2, 0), (2, 0)]
+    for i in 0..5u64 {
+        let (kx, ky) = kicks[i]
+        if !collides(g, g.cur, nr, g.cur_x + kx, g.cur_y + ky) {
+            g.cur_r = nr
+            g.cur_x += kx
+            g.cur_y += ky
+            return true
+        }
+    }
+    false
+}
+
+/// Landing row for the falling piece: how far it can fall straight down.
+pub fn ghost_y(g: Game) -> i64 {
+    let y = g.cur_y
+    while !collides(g, g.cur, g.cur_r, g.cur_x, y + 1) { y += 1 }
+    y
+}
+
+/// Soft drop: step down one row and score 1, or lock when the piece rests on the stack or floor.
+pub fn soft_drop(mut g: Game) -> bool {
+    if g.phase != PHASE_PLAY { return false }
+    if !collides(g, g.cur, g.cur_r, g.cur_x, g.cur_y + 1) {
+        g.cur_y += 1
+        g.score += 1u64
+        if g.score > g.best { g.best = g.score }
+        true
+    } else {
+        lock(mut g)
+        false
+    }
+}
+
+/// Hard drop: fall straight to the landing row (2 points a row) and lock at once.
+pub fn hard_drop(mut g: Game) {
+    if g.phase != PHASE_PLAY { return }
+    let d = ghost_y(g) - g.cur_y
+    g.cur_y += d
+    g.score += d.to_u64() * 2u64
+    lock(mut g)
+}
+
+/// Merge the falling piece into the well, clear full rows, score them and spawn the next piece.
+fn lock(mut g: Game) {
+    for i in 0..4u64 {
+        let (cx, cy) = shape_cell(g.cur, g.cur_r, i)
+        let x = g.cur_x + cx
+        let y = g.cur_y + cy
+        if x >= 0 && x < 10 && y >= 0 && y < 20 {
+            g.board[(y * 10 + x).to_u64()] = g.cur
+        }
+    }
+    let cleared = 0u64
+    let r: i64 = 19
+    while r >= 0 {
+        let full = true
+        for c in 0..10u64 {
+            if g.board[(r * 10 + c.to_i64()).to_u64()] == 0u8 { full = false }
+        }
+        if full {
+            let k = r
+            while k > 0 {
+                for c in 0..10u64 {
+                    g.board[(k * 10 + c.to_i64()).to_u64()] = g.board[((k - 1) * 10 + c.to_i64()).to_u64()]
+                }
+                k -= 1
+            }
+            for c in 0..10u64 { g.board[c] = 0u8 }
+            cleared += 1u64
+        } else {
+            r -= 1
+        }
+    }
+    if cleared > 0u64 {
+        let base = match cleared {
+            1u64 => 100u64
+            2u64 => 300u64
+            3u64 => 500u64
+            _ => 800u64
+        }
+        g.score += base * g.level
+        g.lines += cleared
+        g.level = level_for(g.lines)
+    }
+    if g.score > g.best { g.best = g.score }
+    spawn(mut g)
+}
+
+/// What the well shows at `(x, y)`: 0 empty, 1..7 a locked or falling block, 20..27 the ghost.
+pub fn view_cell(g: Game, x: i64, y: i64) -> u8 {
+    if x < 0 || x >= 10 || y < 0 || y >= 20 { return 0u8 }
+    let b = g.board[(y * 10 + x).to_u64()]
+    if b != 0u8 { return b }
+    if g.phase == PHASE_TITLE || g.phase == PHASE_OVER { return 0u8 }
+    for i in 0..4u64 {
+        let (cx, cy) = shape_cell(g.cur, g.cur_r, i)
+        if g.cur_x + cx == x && g.cur_y + cy == y { return g.cur }
+    }
+    if g.phase == PHASE_PLAY {
+        let gy = ghost_y(g)
+        for i in 0..4u64 {
+            let (cx, cy) = shape_cell(g.cur, g.cur_r, i)
+            if g.cur_x + cx == x && gy + cy == y { return 20u8 + g.cur }
+        }
+    }
+    0u8
+}
+
+/// What the 4x4 next-piece box shows at `(x, y)`: 0 empty or the next piece code.
+pub fn preview_cell(g: Game, x: i64, y: i64) -> u8 {
+    if g.next == 0u8 { return 0u8 }
+    let min_x: i64 = 10
+    let max_x: i64 = -1
+    let min_y: i64 = 10
+    let max_y: i64 = -1
+    for i in 0..4u64 {
+        let (cx, cy) = shape_cell(g.next, 0u8, i)
+        if cx < min_x { min_x = cx }
+        if cx > max_x { max_x = cx }
+        if cy < min_y { min_y = cy }
+        if cy > max_y { max_y = cy }
+    }
+    let ox = (4 - (max_x - min_x + 1)) / 2
+    let oy = (4 - (max_y - min_y + 1)) / 2
+    let lx = x - ox + min_x
+    let ly = y - oy + min_y
+    for i in 0..4u64 {
+        let (cx, cy) = shape_cell(g.next, 0u8, i)
+        if cx == lx && cy == ly { return g.next }
+    }
+    0u8
+}

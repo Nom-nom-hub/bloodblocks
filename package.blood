@@ -1,0 +1,17 @@
+/// Bloodblocks: a falling-block puzzle game. The game logic lives in `src/game.blood`; the window,
+/// HUD and browser host live in `src/app.blood`. Built for Windows with `blood build bloodblocks.main`
+/// and for the browser as a `cdylib` for `wasm32-unknown-unknown` (see `web/build.sh`).
+Package {
+    name: "bloodblocks"
+    version: "0.1.0"
+    entry: "bloodblocks.main"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "ui.web", source: .Blood },
+    ]
+    ffi: Ffi {
+        symbols: ["open_surface", "close_surface", "step_surface", "edit_surface", "read_surface_*"]
+        // Windows GUI subsystem: the game opens one window and no console.
+        windows: Link { ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
+    }
+}
